@@ -9,6 +9,7 @@
   const DS = ['ВС', 'ПН', 'ВТ', 'СР', 'ЧТ', 'ПТ', 'СБ'];
   const DL = ['воскресенье', 'понедельник', 'вторник', 'среда', 'четверг', 'пятница', 'суббота'];
   const MS = ['янв.', 'фев.', 'мар.', 'апр.', 'мая', 'июн.', 'июл.', 'авг.', 'сен.', 'окт.', 'нояб.', 'дек.'];
+  const MG = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
   const END = { 480: 520, 530: 570, 585: 625, 640: 680, 700: 740, 750: 790, 810: 850, 865: 905, 920: 960 };
   const THEMES = ['night', 'day', 'purple', 'graphite'];
   const THEME_NAMES = { night: 'Ночная', day: 'Светлая', purple: 'Фиолетовая', graphite: 'Графитовая' };
@@ -20,6 +21,8 @@
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const dateKey = d => p2(d.getDate()) + '.' + p2(d.getMonth() + 1);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const cap = s => s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
+  const dateLong = d => d.getDate() + ' ' + MG[d.getMonth()] + ' ' + d.getFullYear();
 
   /* хранилище: RAW — ключи совместимости со старой версией, JSON — новые настройки */
   const raw = {
@@ -33,7 +36,9 @@
     del(k) { raw.del(NK + k); }
   };
 
-  let live = true, stateCache = null;
+  let live = true, stateCache = null, stateAt = 0;
+  let tabMemo = new Map();
+  let lastListKey = '', lastTabsKey = '', lastJournalKey = '', lastStatsKey = '', lastPadNote = '';
 
   /* ---------- парсер Google Sheets (без изменений) ---------- */
   function csv(t) {
@@ -73,35 +78,43 @@
   }
 
   /* ---------- источники данных ---------- */
-  async function tab(name) {
-    const key = 'c_' + name;
-    const ctl = typeof AbortController === 'function' ? new AbortController() : null;
-    const timer = ctl ? setTimeout(() => ctl.abort(), 9000) : null;
-    try {
-      const url = 'https://docs.google.com/spreadsheets/d/' + ID + '/gviz/tq?tqx=out:csv&sheet=' + encodeURIComponent(name) + '&_=' + Date.now();
-      const opt = { cache: 'no-store' };
-      if (ctl) opt.signal = ctl.signal;
-      const res = await fetch(url, opt);
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const text = await res.text();
-      if (!text || text.trim()[0] === '<') return raw.get(key); // отсутствующая вкладка — не сетевая ошибка
-      raw.set(key, text);
-      return text;
-    } catch (e) {
-      live = false; // сетевая ошибка, таймаут или blocker — источник недоступен
-      return raw.get(key);
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
+  function tab(name) {
+    if (tabMemo.has(name)) return tabMemo.get(name); // одна вкладка — один запрос за цикл загрузки
+    const p = (async () => {
+      const key = 'c_' + name;
+      const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+      const timer = ctl ? setTimeout(() => ctl.abort(), 9000) : null;
+      try {
+        const url = 'https://docs.google.com/spreadsheets/d/' + ID + '/gviz/tq?tqx=out:csv&sheet=' + encodeURIComponent(name) + '&_=' + Date.now();
+        const opt = { cache: 'no-store' };
+        if (ctl) opt.signal = ctl.signal;
+        const res = await fetch(url, opt);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const text = await res.text();
+        if (!text || text.trim()[0] === '<') return raw.get(key); // отсутствующая вкладка — не сетевая ошибка
+        raw.set(key, text);
+        return text;
+      } catch (e) {
+        live = false; // сетевая ошибка, таймаут или blocker — источник недоступен
+        return raw.get(key);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    })();
+    tabMemo.set(name, p);
+    return p;
   }
 
-  async function readState() {
-    if (stateCache) return stateCache;
+  async function readState(force) {
+    if (stateCache && !force && Date.now() - stateAt < 5 * 60 * 1000) return stateCache;
     try {
       const r = await fetch('./state.json', { cache: 'no-store' });
       if (!r.ok) throw new Error('state.json');
       stateCache = await r.json();
-    } catch (e) { stateCache = {}; }
+      stateAt = Date.now();
+    } catch (e) {
+      if (!stateCache) stateCache = {};
+    }
     return stateCache;
   }
   function fromState(d) {
@@ -138,6 +151,7 @@
     if (busy) return;
     busy = true;
     live = true;
+    tabMemo = new Map();
     const rf = $('rf');
     if (rf) rf.classList.add('spinning');
     try {
@@ -173,10 +187,23 @@
   function renderTabs() {
     const t = $('dateTabs'), today = dateKey(new Date());
     if (!t) return;
+    const sig = S.days.map(x => x.key + ':' + x.l.length).join('|') + '|' + selectedKey + '|' + today;
+    if (sig === lastTabsKey) return;
+    lastTabsKey = sig;
     t.innerHTML = S.days.map(x =>
       '<button class="date-chip' + (x.key === selectedKey ? ' active' : '') + (x.key === today ? ' today' : '') + '" type="button" data-date="' + x.key + '"><small>' + DS[x.d.getDay()] + '</small><strong>' + x.key + '</strong></button>'
     ).join('');
     t.querySelectorAll('[data-date]').forEach(b => { b.onclick = () => { selectedKey = b.dataset.date; manual = true; renderTabs(); draw(); }; });
+  }
+  function shiftDay(dir) {
+    const i = S.days.findIndex(x => x.key === selectedKey);
+    if (i < 0) return;
+    const next = S.days[i + dir];
+    if (!next) return;
+    selectedKey = next.key;
+    manual = true;
+    renderTabs();
+    draw();
   }
 
   /* ---------- текущий урок (логика исходного проекта) ---------- */
@@ -185,7 +212,7 @@
     const L = S.today.l;
     const i = L.findIndex(x => m >= x.a && m < x.b), cur = L[i];
     const nx = L.find(x => x.a > m), nd = S.next.l[0];
-    const ndTxt = nd ? DL[S.next.d.getDay()] + ', ' + f(nd.a) + ' — ' + nd.s : '';
+    const ndTxt = nd ? cap(DL[S.next.d.getDay()]) + ', ' + f(nd.a) + ' – ' + nd.s : '';
     const V = {
       n: n, m: m, L: L, cur: cur,
       date: DS[n.getDay()] + ' · ' + n.getDate() + ' ' + MS[n.getMonth()] + ' · ' + p2(n.getHours()) + ':' + p2(n.getMinutes())
@@ -194,19 +221,19 @@
       const after = L.find(x => x.a >= cur.b);
       const left = Math.max(0, Math.ceil(cur.b - m));
       Object.assign(V, {
-        lab: 'Сейчас урок', subj: cur.s, teach: cur.t, time: f(cur.a) + ' — ' + f(cur.b),
-        pill: 'До конца ' + left + ' мин', remaining: 'Осталось ' + left + ' мин',
+        lab: 'Сейчас идёт урок', subj: cur.s, teach: cur.t, time: f(cur.a) + ' – ' + f(cur.b),
+        pill: 'До конца ' + left + ' мин', remaining: 'Осталось: ' + p2(Math.floor(left / 60)) + ':' + p2(left % 60),
         fill: clamp((m - cur.a) / (cur.b - cur.a), 0, 1),
         now: cur.s, nowt: 'до ' + f(cur.b),
         nxt: after ? after.s : (nd ? nd.s : 'Уроки закончились'),
-        nxtt: after ? f(after.a) + ' — ' + f(after.b) : ndTxt
+        nxtt: after ? f(after.a) + ' – ' + f(after.b) : ndTxt
       });
     } else if (nx) {
       const before = L.length && m < L[0].a, left = Math.max(0, Math.ceil(nx.a - m));
       Object.assign(V, {
-        lab: before ? 'До начала уроков' : 'Перемена', subj: nx.s, teach: nx.t, time: f(nx.a) + ' — ' + f(nx.b),
+        lab: before ? 'До начала уроков' : 'Перемена', subj: nx.s, teach: nx.t, time: f(nx.a) + ' – ' + f(nx.b),
         pill: (before ? 'До первого урока ' : 'До следующего урока ') + left + ' мин',
-        remaining: 'Начало через ' + left + ' мин', fill: 0,
+        remaining: 'До начала: ' + p2(Math.floor(left / 60)) + ':' + p2(left % 60), fill: 0,
         now: before ? 'Уроки ещё не начались' : 'Перемена',
         nowt: before ? 'Первый урок в ' + f(nx.a) : 'До ' + f(nx.a),
         nxt: nx.s, nxtt: f(nx.a) + ' — ' + f(nx.b)
@@ -217,65 +244,212 @@
         pill: nd ? 'Дальше: ' + ndTxt : 'Нет данных о следующих уроках',
         remaining: '', fill: 0,
         now: L.length ? 'Уроки закончились' : 'Нет занятий', nowt: '',
-        nxt: nd ? nd.s : '—', nxtt: nd ? DL[S.next.d.getDay()] + ', ' + f(nd.a) : ''
+        nxt: nd ? nd.s : '—', nxtt: nd ? cap(DL[S.next.d.getDay()]) + ', ' + f(nd.a) + ' – ' + f(nd.b) : ''
       });
     }
     return V;
   }
 
   const SUBJECT_ICONS = [
-    [/физ.?культ|физра|спорт/i, '🏃'], [/англ/i, '🌐'], [/русск|литер/i, '📖'],
-    [/матем|геометр|алгебр/i, '📐'], [/физик/i, '🔬'], [/хими/i, '⚗️'],
-    [/биолог/i, '🌿'], [/геогр/i, '🌍'], [/истор/i, '🏛️'], [/информат|икт| 컴퓨터|computer/i, '💻'],
-    [/музык/i, '🎵'], [/изо|рисован/i, '🎨'], [/труд/i, '🛠️'], [/разговор/i, '🎙️']
+    [/физ.?культ|физра|спорт/i, 'i-run'], [/англ/i, 'i-globe'], [/русск|литер/i, 'i-book-open'],
+    [/матем|геометр|алгебр/i, 'i-calc'], [/физик/i, 'i-atom'], [/хими/i, 'i-flask'],
+    [/биолог/i, 'i-leaf'], [/геогр/i, 'i-globe'], [/истор/i, 'i-landmark'],
+    [/информат|икт|компьютер|computer/i, 'i-monitor'], [/музык/i, 'i-music'],
+    [/изо|рисован/i, 'i-palette'], [/труд/i, 'i-wrench'], [/разговор/i, 'i-mic']
   ];
-  function iconFor(s) { const x = SUBJECT_ICONS.find(p => p[0].test(s || '')); return x ? x[1] : '📚'; }
+  const iconCache = new Map();
+  function iconFor(s) {
+    const key = s || '';
+    if (iconCache.has(key)) return iconCache.get(key);
+    const found = SUBJECT_ICONS.find(p => p[0].test(key));
+    const icon = found ? found[1] : 'i-book-open';
+    iconCache.set(key, icon);
+    return icon;
+  }
+  function setIcon(id, symbol) {
+    const el = $(id);
+    if (!el || el.dataset.icon === symbol) return;
+    el.dataset.icon = symbol;
+    el.innerHTML = '<svg aria-hidden="true"><use href="#' + symbol + '"></use></svg>';
+  }
+
+  function setText(id, value) {
+    const el = $(id);
+    if (el && el.textContent !== value) el.textContent = value;
+  }
 
   function draw() {
     const V = calc();
-    $('lab').textContent = V.lab;
-    $('date').textContent = V.date;
-    $('todayLabel').textContent = 'Школа · ' + DL[V.n.getDay()] + ' · ' + dateKey(V.n);
-    $('subj').textContent = V.subj;
-    $('teach').textContent = V.teach || '';
-    $('time').textContent = V.time || '';
-    $('pill').textContent = V.pill || '';
-    $('remaining').textContent = V.remaining || '';
-    $('subjectIcon').textContent = iconFor(V.subj);
-    $('fill').style.transform = 'scaleX(' + V.fill.toFixed(3) + ')';
-    $('progress').setAttribute('aria-valuenow', String(Math.round(V.fill * 100)));
-    $('now').textContent = V.now;
-    $('nowt').textContent = V.nowt || '';
-    $('next').textContent = V.nxt;
-    $('nextt').textContent = V.nxtt || '';
+    setText('fullDate', dateLong(V.n));
+    setText('weekday', cap(DL[V.n.getDay()]));
+    setText('lab', V.lab);
+    setText('subj', V.subj);
+    setText('teach', V.teach || '');
+    setText('time', V.time || '');
+    setText('remaining', V.remaining || '');
+    const heroMeta = document.querySelector('.hero-meta');
+    if (heroMeta) heroMeta.hidden = !V.time && !V.remaining;
+    const heroCard = document.querySelector('.hero-card');
+    if (heroCard) heroCard.classList.toggle('is-empty', !V.time);
+    const progressEl = $('progress');
+    if (progressEl) progressEl.hidden = !V.time;
+    setIcon('subjectIcon', iconFor(V.subj));
+    setText('next', V.nxt);
+    setText('nextt', V.nxtt || '');
+    setIcon('nextIcon', V.nxt && V.nxt !== '—' && V.nxt !== 'Уроки закончились' ? iconFor(V.nxt) : 'i-arrow-right');
+
+    const fill = $('fill');
+    const transform = 'scaleX(' + V.fill.toFixed(3) + ')';
+    if (fill && fill.style.transform !== transform) fill.style.transform = transform;
+    const progress = $('progress');
+    if (progress) {
+      const now = String(Math.round(V.fill * 100));
+      if (progress.getAttribute('aria-valuenow') !== now) progress.setAttribute('aria-valuenow', now);
+    }
 
     const src = S.days.find(x => x.key === selectedKey) || S.today;
     const isToday = src.key === dateKey(new Date());
-    $('dayh').textContent = 'Расписание · ' + DS[src.d.getDay()] + ' · ' + src.key + (isToday ? ' · сегодня' : '');
-    $('dayCount').textContent = src.l.length ? src.l.length + ' уроков' : 'нет данных';
+    setText('dayhText', isToday ? 'Расписание на сегодня' : 'Расписание · ' + DS[src.d.getDay()] + ' · ' + src.key);
+    setText('dayCount', src.l.length ? src.l.length + ' уроков' : 'нет данных');
 
-    let out = '';
-    if (src.l.length) {
-      src.l.forEach((x, idx) => {
-        const on = isToday && V.cur && V.cur.a === x.a;
-        const nextOne = isToday && !V.cur && V.nx && V.nx.a === x.a;
-        const done = isToday && x.b <= V.m;
-        const badge = on ? '<span class="lesson-badge now">идёт</span>' : nextOne ? '<span class="lesson-badge next">дальше</span>' : '';
-        out += '<li class="' + (on ? 'on' : done ? 'done' : '') + '" style="animation-delay:' + Math.min(idx * 25, 250) + 'ms">' +
-          '<b>' + f(x.a) + '–' + f(x.b) + '</b><span>' + esc(x.s) + (x.t ? '<small>' + esc(x.t) + '</small>' : '') + '</span>' + badge + '</li>';
-      });
-    } else {
-      out = '<li><span>Нет данных за этот день. Проверьте соединение или нажмите «Обновить».</span></li>';
+    const listKey = selectedKey + '|' + (S.at ? S.at.getTime() : 0) + '|' + (V.cur ? V.cur.a : 'x') + '|' + (V.nx ? V.nx.a : 'y') + '|' +
+      src.l.map(x => x.a + '-' + x.b + x.s + x.t).join('~');
+    if (listKey !== lastListKey) {
+      lastListKey = listKey;
+      let out = '';
+      if (src.l.length) {
+        src.l.forEach((x, idx) => {
+          const on = isToday && V.cur && V.cur.a === x.a;
+          const nextOne = isToday && !V.cur && V.nx && V.nx.a === x.a;
+          const done = isToday && x.b <= V.m;
+          const badge = on ? '<span class="lesson-badge now">Сейчас</span>' : nextOne ? '<span class="lesson-badge next">Дальше</span>' : done ? '<span class="check" aria-label="Урок прошёл">✓</span>' : '';
+          out += '<li class="' + (on ? 'on' : done ? 'done' : '') + '">' +
+            '<span class="num">' + (idx + 1) + '</span>' +
+            '<div class="lesson-info"><b>' + esc(x.s) + '</b>' + (x.t ? '<small>' + esc(x.t) + '</small>' : '') + '</div>' +
+            '<time>' + f(x.a) + '–' + f(x.b) + '</time>' + badge + '</li>';
+        });
+      } else {
+        out = '<li class="empty-row">Нет данных за этот день. Проверьте соединение или нажмите «Обновить».</li>';
+      }
+      $('list').innerHTML = out;
     }
-    $('list').innerHTML = out;
 
-    const st = $('status');
-    let text;
-    if (!S.at) text = 'Расписание не загружено — проверьте соединение';
-    else text = (live ? 'Обновлено ' + p2(S.at.getHours()) + ':' + p2(S.at.getMinutes()) : 'Нет связи · показано сохранённое') +
-      (src.src ? ' · ' + (src.src === '7' ? 'основное расписание' : src.src === 'state.json' ? 'резервные данные' : 'вкладка «' + src.src + '»') : '');
-    st.textContent = text;
-    st.classList.toggle('error', !live);
+    let text, fresh;
+    if (!S.at) { text = 'Расписание не загружено — проверьте соединение'; fresh = 'Нет данных'; }
+    else if (live) { text = 'Обновлено: ' + S.at.getDate() + ' ' + MG[S.at.getMonth()] + ', ' + p2(S.at.getHours()) + ':' + p2(S.at.getMinutes()); fresh = 'Данные актуальны'; }
+    else { text = 'Нет связи · показано сохранённое'; fresh = 'Нет соединения'; }
+    setText('status', text);
+    setText('freshness', fresh);
+    const freshEl = $('freshness');
+    if (freshEl) freshEl.parentElement.classList.toggle('off', !live);
+
+    renderPadCard(false);
+    renderJournal();
+    renderStatsCard();
+  }
+
+  /* ---------- карточки дашборда ---------- */
+  let padDirty = false;
+  function currentNote() {
+    const notes = getNotes(), id = activeNoteId();
+    return notes.find(x => x.id === id) || notes[0] || null;
+  }
+  function renderPadCard(force) {
+    const ta = $('quickPad');
+    if (!ta) return;
+    const note = currentNote();
+    const value = note ? note.text : '';
+    if (force || (!padDirty && document.activeElement !== ta && ta.value !== value)) ta.value = value;
+    const status = $('padStatus');
+    if (status && (!padDirty || force)) {
+      const text = note && note.at ? 'Сохранено ' + new Date(note.at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : 'Не сохранено';
+      if (status.textContent !== text) status.textContent = text;
+    }
+    lastPadNote = note ? note.id : '';
+  }
+  function savePadCard() {
+    const ta = $('quickPad');
+    if (!ta) return;
+    const notes = getNotes(), id = activeNoteId();
+    let note = notes.find(x => x.id === id) || notes[0] || null;
+    const text = ta.value;
+    const firstLine = text.split('\n').map(s => s.trim()).find(Boolean);
+    const at = new Date().toISOString();
+    if (note) { note.text = text; note.at = at; if (!note.title) note.title = firstLine || 'Заметка'; }
+    else {
+      note = { id: 'n' + Date.now() + Math.random().toString(36).slice(2, 6), title: firstLine || 'Заметка', text: text, at: at };
+      notes.unshift(note);
+    }
+    if (saveNotes(notes)) {
+      setActiveNoteId(note.id);
+      padDirty = false;
+      renderPadCard(true);
+      if (currentPanel === 'pad') renderPanel('pad');
+      toast('Заметка сохранена');
+    } else toast('Не удалось сохранить заметку', 'error');
+  }
+  function clearPadCard() {
+    const notes = getNotes(), note = currentNote();
+    if (note) { note.text = ''; note.at = new Date().toISOString(); saveNotes(notes); }
+    padDirty = false;
+    const ta = $('quickPad');
+    if (ta) ta.value = '';
+    renderPadCard(true);
+    if (currentPanel === 'pad') renderPanel('pad');
+    toast('Заметка очищена');
+  }
+  function renderJournal() {
+    const list = $('journalList');
+    if (!list) return;
+    const saved = store.get('log', []);
+    const logs = Array.isArray(saved) ? saved : [];
+    const sig = logs.length + '|' + logs.slice(0, 3).map(e => e.id).join('~');
+    if (sig === lastJournalKey) return;
+    lastJournalKey = sig;
+    if (!logs.length) {
+      list.innerHTML = '<li class="journal-empty">Изменений пока нет — журнал заполнится при обновлении расписания.</li>';
+      return;
+    }
+    list.innerHTML = logs.slice(0, 3).map(e => {
+      const before = Array.isArray(e.before) ? e.before : [];
+      const after = Array.isArray(e.after) ? e.after : [];
+      let type = 'change', title = 'Изменение урока', detail = '';
+      if (after.length > before.length) {
+        type = 'add'; title = 'Добавлен урок';
+        const added = after.find(x => !before.some(y => y && y.a === x.a && y.s === x.s)) || after[after.length - 1];
+        detail = added ? added.s : '';
+      } else if (after.length < before.length) {
+        type = 'remove'; title = 'Удалён урок';
+        const removed = before.find(x => !after.some(y => y && y.a === x.a && y.s === x.s)) || before[before.length - 1];
+        detail = removed ? removed.s : '';
+      } else {
+        const b = before[0], a = after[0];
+        detail = (b ? b.s : '—') + ' → ' + (a ? f(a.a) : '—');
+      }
+      const d = new Date(e.at);
+      return '<li><span class="dot ' + type + '"></span><div><b>' + esc(title) + '</b><small>' + esc(detail) + '</small></div><time>' + esc(e.date) + ' · ' + p2(d.getHours()) + ':' + p2(d.getMinutes()) + '</time></li>';
+    }).join('');
+  }
+  function renderStatsCard() {
+    const days = S.days || [], counts = {};
+    let total = 0;
+    days.forEach(d => (d.l || []).forEach(x => { counts[x.s] = (counts[x.s] || 0) + 1; total++; }));
+    const top = Object.keys(counts).sort((a, b) => counts[b] - counts[a])[0];
+    const pct = total && top ? Math.round(counts[top] / total * 100) : 0;
+    setText('statTotal', String(total));
+    setText('statTop', top || '—');
+    setText('statTopPct', pct ? pct + '%' : '—');
+    const sig = days.map(d => d.key + ':' + d.l.length).join('|');
+    if (sig === lastStatsKey) return;
+    lastStatsKey = sig;
+    const max = Math.max(1, ...days.map(d => (d.l || []).length));
+    const today = dateKey(new Date());
+    const bars = $('statBars');
+    if (bars) {
+      bars.innerHTML = days.length ? days.map(d =>
+        '<div class="bar' + (d.key === today ? ' today' : '') + '"><i style="height:' + Math.max(6, Math.round((d.l || []).length / max * 72)) + '%"></i><span>' + DS[d.d.getDay()] + '</span></div>'
+      ).join('') : '<div class="journal-empty">Нет данных</div>';
+    }
   }
 
   /* ---------- уведомления ---------- */
@@ -339,16 +513,22 @@
   }
 
   /* ---------- темы ---------- */
-  const META_COLORS = { night: '#070d1f', day: '#dce9fb', purple: '#160829', graphite: '#0a0e14' };
+  const META_COLORS = { night: '#050a1e', day: '#dce9fb', purple: '#160829', graphite: '#0a0e14' };
   function setTheme(t) {
     if (THEMES.indexOf(t) < 0) t = 'night';
     document.documentElement.dataset.theme = t;
     raw.set('theme', t);
-    document.querySelectorAll('[data-theme-choice]').forEach(b => b.classList.toggle('selected', b.dataset.themeChoice === t));
+    document.querySelectorAll('[data-theme-choice]').forEach(b => {
+      const selected = b.dataset.themeChoice === t;
+      b.classList.toggle('selected', selected);
+      if (b.classList.contains('side-swatch')) b.setAttribute('aria-pressed', String(selected));
+    });
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', META_COLORS[t]);
     const th = $('th');
     if (th) th.setAttribute('aria-label', 'Оформление: ' + THEME_NAMES[t]);
+    const themeLabel = $('themeLabel');
+    if (themeLabel) themeLabel.textContent = THEME_NAMES[t] + ' тема';
     if (currentPanel === 'theme') renderPanel('theme');
   }
 
@@ -390,6 +570,16 @@
     ['История изменений', 'log', 'Что изменилось в расписании'],
     ['Темы', 'theme', 'Ночная, светлая, фиолетовая, графитовая']
   ];
+  function setNavActive(name) {
+    document.querySelectorAll('.rail-item').forEach(b => {
+      const active = name === 'schedule' ? b.dataset.action === 'schedule' : b.dataset.open === name;
+      b.classList.toggle('active', active);
+    });
+    document.querySelectorAll('.dock-btn').forEach(b => {
+      const active = name === 'schedule' ? b.dataset.action === 'schedule' : b.dataset.open === name;
+      b.classList.toggle('active', active);
+    });
+  }
   function openPanel(name) {
     const menu = $('themeMenu');
     if (menu) menu.hidden = true;
@@ -397,12 +587,14 @@
     currentPanel = name;
     overlay.hidden = false;
     document.body.classList.add('locked');
+    setNavActive(name);
     renderPanel(name);
   }
   function closePanel() {
     overlay.hidden = true;
     document.body.classList.remove('locked');
     currentPanel = '';
+    setNavActive('schedule');
   }
   function renderPanel(name) {
     if (!PANEL_BUILD[name]) name = 'command';
@@ -535,8 +727,10 @@
   }
 
   function handleAction(a, el) {
-    if (a === 'schedule') { closePanel(); const el = $('list'); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
+    if (a === 'schedule') { closePanel(); setNavActive('schedule'); window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    if (a === 'scroll-schedule') { closePanel(); setNavActive('schedule'); const card = $('scheduleCard'); if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
     if (a === 'refresh') { closePanel(); load(); toast('Обновляем расписание…'); return; }
+    if (a === 'notifications') { toggleNotifications(); return; }
     if (a === 'save-note') {
       const titleEl = $('note-title'), textEl = $('nova-pad');
       if (!titleEl || !textEl) return;
@@ -549,17 +743,17 @@
         note = { id: 'n' + Date.now() + Math.random().toString(36).slice(2, 6), title: title, text: text, at: at };
         notes.unshift(note);
       }
-      if (saveNotes(notes)) { setActiveNoteId(note.id); renderPanel('pad'); toast('Заметка сохранена'); }
+      if (saveNotes(notes)) { setActiveNoteId(note.id); padDirty = false; renderPanel('pad'); renderPadCard(true); toast('Заметка сохранена'); }
       else toast('Не удалось сохранить заметку', 'error');
       return;
     }
-    if (a === 'new-note') { setActiveNoteId(null); renderPanel('pad'); return; }
-    if (a === 'load-note') { setActiveNoteId(el && el.dataset.id); renderPanel('pad'); return; }
+    if (a === 'new-note') { setActiveNoteId(null); renderPanel('pad'); renderPadCard(true); return; }
+    if (a === 'load-note') { setActiveNoteId(el && el.dataset.id); renderPanel('pad'); renderPadCard(true); return; }
     if (a === 'delete-note') {
       const notes = getNotes(), next = notes.filter(x => x.id !== activeNoteId());
       saveNotes(next);
       setActiveNoteId(next.length ? next[0].id : null);
-      renderPanel('pad'); toast('Заметка удалена');
+      renderPanel('pad'); renderPadCard(true); toast('Заметка удалена');
       return;
     }
     if (a === 'reset-style') { resetStyle(); renderPanel('studio'); toast('Настройки оформления сброшены'); return; }
@@ -601,6 +795,11 @@
   /* ---------- события ---------- */
   $('rf').addEventListener('click', () => load());
   $('nt').addEventListener('click', toggleNotifications);
+  $('padSave').addEventListener('click', savePadCard);
+  $('padClear').addEventListener('click', clearPadCard);
+  $('quickPad').addEventListener('input', () => { padDirty = true; setText('padStatus', 'Не сохранено'); });
+  $('dayPrev').addEventListener('click', () => shiftDay(-1));
+  $('dayNext').addEventListener('click', () => shiftDay(1));
   $('th').addEventListener('click', () => {
     const m = $('themeMenu'), open = m.hidden;
     m.hidden = !open;
@@ -645,9 +844,9 @@
   initStyle();
   updateBell();
   load();
-  setInterval(() => load(), EVERY);
-  setInterval(() => draw(), 15000);
-  setInterval(() => notify(), 60000);
+  setInterval(() => load(), EVERY); // автообновление раз в 10 минут
+  setInterval(() => { if (!document.hidden) draw(); }, 15000); // не рисуем в фоне
+  setInterval(() => notify(), 60000); // уведомления работают и при скрытой вкладке
 
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {

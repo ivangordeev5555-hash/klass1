@@ -1,8 +1,9 @@
 /* Расписание 7А — Service Worker: офлайн-кэш и уведомления. */
-const CACHE = 'klass1-v3';
+const CACHE = 'klass1-v5';
 const ASSETS = [
   './', './index.html', './styles.css', './app.js', './state.json', './manifest.json',
-  './icon.svg', './icon-192.png', './icon-512.png', './bg-night.jpg', './bg-day.jpg'
+  './icon.svg', './icon-192.png', './icon-512.png',
+  './bg-night.webp', './bg-day.webp', './bg-night.jpg', './bg-day.jpg'
 ];
 
 self.addEventListener('install', e => {
