@@ -385,12 +385,15 @@
     ['Расписание', 'schedule', 'Показать расписание на выбранный день'],
     ['Обновление', 'refresh', 'Загрузить расписание заново'],
     ['Студия оформления', 'studio', 'Размытие, скругление, масштаб, цвет'],
-    ['Quick Pad', 'pad', 'Быстрые заметки с автосохранением'],
+    ['Заметки', 'pad', 'Несколько заметок с ручным сохранением'],
     ['Статистика', 'stats', 'Дни, уроки и нагрузка'],
     ['История изменений', 'log', 'Что изменилось в расписании'],
     ['Темы', 'theme', 'Ночная, светлая, фиолетовая, графитовая']
   ];
   function openPanel(name) {
+    const menu = $('themeMenu');
+    if (menu) menu.hidden = true;
+    $('th').setAttribute('aria-expanded', 'false');
     currentPanel = name;
     overlay.hidden = false;
     document.body.classList.add('locked');
@@ -409,7 +412,19 @@
     const first = content.querySelector('input, textarea, button');
     if (first) { try { first.focus({ preventScroll: true }); } catch (e) { first.focus(); } }
   }
-  function padText() { return String(store.get('pad', '') || ''); }
+  /* заметки: несколько вкладок, сохранение только по кнопке */
+  function getNotes() {
+    let notes = store.get('notes', null);
+    if (!Array.isArray(notes)) {
+      const legacy = String(store.get('pad', '') || '');
+      notes = legacy ? [{ id: 'n' + Date.now(), title: 'Заметка 1', text: legacy, at: new Date().toISOString() }] : [];
+      store.set('notes', notes);
+    }
+    return notes;
+  }
+  function saveNotes(notes) { return store.set('notes', notes); }
+  function activeNoteId() { return store.get('activeNote', null); }
+  function setActiveNoteId(id) { store.set('activeNote', id); }
 
   const PANEL_BUILD = {
     command() {
@@ -431,10 +446,19 @@
         '<div class="actions"><button class="action primary" type="button" data-action="reset-style">Сбросить настройки</button></div>';
     },
     pad() {
-      return '<h2 id="panelTitle">Quick Pad</h2><p class="muted">Заметка сохраняется автоматически на этом устройстве и остаётся после перезагрузки.</p>' +
-        '<div class="field"><textarea id="nova-pad" placeholder="Домашнее задание, идея, напоминание…">' + esc(padText()) + '</textarea></div>' +
-        '<p id="pad-status" class="pad-status">Автосохранение включено</p>' +
-        '<div class="actions"><button class="action danger" type="button" data-action="clear-pad">Очистить заметку</button></div>';
+      const notes = getNotes(), activeId = activeNoteId();
+      const active = notes.find(x => x.id === activeId) || null;
+      let html = '<h2 id="panelTitle">Заметки</h2><p class="muted">Напишите текст и нажмите «Сохранить» — заметка появится вкладкой. Можно создать сколько угодно заметок.</p>';
+      html += '<div class="note-tabs" role="tablist" aria-label="Вкладки заметок">';
+      html += notes.map(n => '<button class="note-tab' + (active && n.id === active.id ? ' active' : '') + '" type="button" role="tab" data-action="load-note" data-id="' + esc(n.id) + '">' + esc(n.title || 'Без названия') + '</button>').join('');
+      html += '<button class="note-tab add" type="button" data-action="new-note">+ Новая</button></div>';
+      html += '<div class="field"><label for="note-title">Название</label><input id="note-title" type="text" maxlength="60" placeholder="Например: домашнее задание" value="' + esc(active ? active.title : '') + '"></div>';
+      html += '<div class="field"><label for="nova-pad">Текст</label><textarea id="nova-pad" placeholder="Домашнее задание, идея, напоминание…">' + esc(active ? active.text : '') + '</textarea></div>';
+      html += '<p id="pad-status" class="pad-status">' + (active && active.at ? 'Сохранено: ' + esc(new Date(active.at).toLocaleString('ru-RU')) : 'Новая заметка — ещё не сохранена') + '</p>';
+      html += '<div class="actions"><button class="action primary" type="button" data-action="save-note">Сохранить</button>';
+      if (active) html += '<button class="action danger" type="button" data-action="delete-note">Удалить</button>';
+      html += '</div>';
+      return html;
     },
     stats() {
       const days = S.days || [], counts = {};
@@ -503,23 +527,41 @@
       });
     }
     if (name === 'pad') {
-      const ta = $('nova-pad'), status = $('pad-status');
-      let timer = null;
-      ta.oninput = () => {
-        status.textContent = 'Сохранение…';
-        clearTimeout(timer);
-        timer = setTimeout(() => {
-          const ok = store.set('pad', ta.value);
-          status.textContent = ok ? 'Сохранено · ' + new Date().toLocaleTimeString('ru-RU') : 'Не удалось сохранить (хранилище недоступно)';
-        }, 280);
-      };
+      const ta = $('nova-pad');
+      if (ta) ta.addEventListener('keydown', e => {
+        if ((e.ctrlKey || e.metaKey) && (e.key || '').toLowerCase() === 's') { e.preventDefault(); handleAction('save-note'); }
+      });
     }
   }
 
-  function handleAction(a) {
+  function handleAction(a, el) {
     if (a === 'schedule') { closePanel(); const el = $('list'); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
     if (a === 'refresh') { closePanel(); load(); toast('Обновляем расписание…'); return; }
-    if (a === 'clear-pad') { store.set('pad', ''); renderPanel('pad'); toast('Заметка очищена'); return; }
+    if (a === 'save-note') {
+      const titleEl = $('note-title'), textEl = $('nova-pad');
+      if (!titleEl || !textEl) return;
+      const notes = getNotes(), id = activeNoteId();
+      const title = titleEl.value.trim() || 'Заметка ' + (notes.length + 1);
+      const text = textEl.value, at = new Date().toISOString();
+      let note = notes.find(x => x.id === id);
+      if (note) { note.title = title; note.text = text; note.at = at; }
+      else {
+        note = { id: 'n' + Date.now() + Math.random().toString(36).slice(2, 6), title: title, text: text, at: at };
+        notes.unshift(note);
+      }
+      if (saveNotes(notes)) { setActiveNoteId(note.id); renderPanel('pad'); toast('Заметка сохранена'); }
+      else toast('Не удалось сохранить заметку', 'error');
+      return;
+    }
+    if (a === 'new-note') { setActiveNoteId(null); renderPanel('pad'); return; }
+    if (a === 'load-note') { setActiveNoteId(el && el.dataset.id); renderPanel('pad'); return; }
+    if (a === 'delete-note') {
+      const notes = getNotes(), next = notes.filter(x => x.id !== activeNoteId());
+      saveNotes(next);
+      setActiveNoteId(next.length ? next[0].id : null);
+      renderPanel('pad'); toast('Заметка удалена');
+      return;
+    }
     if (a === 'reset-style') { resetStyle(); renderPanel('studio'); toast('Настройки оформления сброшены'); return; }
     if (a.indexOf('theme-') === 0) { setTheme(a.slice(6)); return; }
     if (PANEL_BUILD[a]) openPanel(a);
@@ -570,7 +612,7 @@
     const cl = e.target.closest('[data-close]');
     if (cl) { closePanel(); return; }
     const act = e.target.closest('[data-action]');
-    if (act) { handleAction(act.dataset.action); return; }
+    if (act) { handleAction(act.dataset.action, act); return; }
     const tc = e.target.closest('[data-theme-choice]');
     if (tc) {
       setTheme(tc.dataset.themeChoice);
