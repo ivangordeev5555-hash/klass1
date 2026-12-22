@@ -645,3 +645,28 @@ html[data-theme="graphite"] { --solid: #10161f; }
 }
 
 
+
+/* ---------- Glass 2.1 ---------- */
+.date-block .date-icon { display: grid; margin: 0; }
+.hero-card.is-empty { min-height: 0; }
+.card { border: 1px solid rgba(255,255,255,.16); -webkit-backdrop-filter: blur(var(--blur)) saturate(180%); backdrop-filter: blur(var(--blur)) saturate(180%); }
+html:not([data-theme="day"]) .card:not(.hero-card) { background: linear-gradient(160deg, rgba(255,255,255,.11), rgba(255,255,255,.035) 45%, rgba(20,30,70,.32)); box-shadow: inset 0 1px 0 rgba(255,255,255,.22), 0 16px 36px rgba(0,0,0,.28); }
+html:not([data-theme="day"]) .hero-card { background: linear-gradient(135deg, rgba(91,120,255,.42), rgba(124,92,246,.22) 55%, rgba(10,16,40,.45)); box-shadow: inset 0 1px 0 rgba(255,255,255,.3), 0 20px 44px rgba(40,60,200,.28); }
+.hero-info h2 { letter-spacing: -.03em; line-height: 1.1; }
+.progress { height: 8px; border-radius: 99px; }
+.next-card .card-head { margin-bottom: 14px; }
+.lesson-list li { border: 1px solid var(--line); border-radius: 14px; background: rgba(255,255,255,.04); margin-bottom: 8px; padding-left: 10px; padding-right: 10px; }
+.lesson-list li.on { border-color: var(--acc); background: rgba(124,140,255,.2); box-shadow: 0 0 22px rgba(124,140,255,.3); }
+.lesson-list li.done { opacity: .55; }
+.lesson-list time { font-variant-numeric: tabular-nums; }
+.groups { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.seg { display: flex; align-items: center; gap: 2px; padding: 3px 3px 3px 12px; border: 1px solid var(--line); border-radius: 99px; background: var(--chip); font-size: .78rem; color: var(--mut); }
+.seg span { margin-right: 6px; }
+.seg button { min-width: 36px; min-height: 34px; border: 0; border-radius: 99px; background: transparent; color: var(--tx); font: inherit; }
+.seg button[aria-pressed="true"] { background: linear-gradient(135deg, #3f6fe8, #7c5cf6); color: #fff; }
+@media (max-width: 1023px) {
+  .dock { border: 1px solid rgba(255,255,255,.18); border-radius: 24px; -webkit-backdrop-filter: blur(30px) saturate(180%); backdrop-filter: blur(30px) saturate(180%); }
+  html:not([data-theme="day"]) .dock { background: rgba(12,18,44,.82); }
+}
+html[data-theme="night"] .backdrop { background: linear-gradient(rgba(4,8,30,.38), rgba(4,8,30,.55)), url(./bg-night.webp) center / cover, #050a1e; }
+html[data-theme="day"] .backdrop { background: url(./bg-day.webp) center / cover, #e8eefc; }

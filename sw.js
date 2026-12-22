@@ -1,5 +1,5 @@
 /* Расписание 7А — Service Worker: офлайн-кэш и уведомления. */
-const CACHE = 'klass1-v5';
+const CACHE = 'klass1-v6';
 const ASSETS = [
   './', './index.html', './styles.css', './app.js', './state.json', './manifest.json',
   './icon.svg', './icon-192.png', './icon-512.png',
